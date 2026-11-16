@@ -134,14 +134,14 @@ export default function AnimeSeasonCard({ oneAnimeData, source }) {
                     alt={displayTitle}
                   />
                   <a
-                    href={`https://hianime.to/search?keyword=${encodeURIComponent(searchQuery).replace(/%20/g, '+')}`}
+                    href={`https://zanix.tr/search?keyword=${encodeURIComponent(searchQuery).replace(/%20/g, '+')}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="mt-2 flex items-center justify-center gap-1 w-full py-2 rounded-lg border bg-primary hover:bg-primary/90 text-primary-foreground text-xs transition-colors"
                     onClick={(e) => e.stopPropagation()}
                   >
                     <Search className="h-3 w-3" />
-                    Watch on HiAnime
+                    Watch on Zanix
                   </a>
                 </div>
 

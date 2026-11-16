@@ -7,6 +7,7 @@ import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import {Img} from 'react-image'
 import ReactPlayer from 'react-player'
+import AnimeHlsPlayer from '@/components/AnimeHlsPlayer'
 // const ReactPlayerCsr = dynamic(() => import('../ReactPlayerCsr'), { ssr: false })
 // import screenfull from 'screenfull'
 
@@ -30,6 +31,7 @@ function WatchAnime() {
   const nativeVideoRef = useRef(null)
   const controlsTimerRef = useRef(null)
   const lastTouchRef = useRef(0)
+  const hlsErrorCleanupRef = useRef(null)
 
   const [anime, setAnime] = useState({})
   const [episodes, setEpisodes] = useState([])
@@ -51,6 +53,8 @@ function WatchAnime() {
   const [playedSeconds, setPlayedSeconds] = useState(0)
   const [duration, setDuration] = useState(0)
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(false)
+  useEffect(() => () => hlsErrorCleanupRef.current?.(), [episodeStream.raw_stream_url, episodeStream.stream_type])
+
   const hasServerOptions = episodeStream.stream_options?.length > 0 || Object.keys(episodeStream.iframe_urls || {}).length > 0
 
   useEffect(() => {
@@ -81,20 +85,25 @@ function WatchAnime() {
     // }
 
     let cancelled = false
+    const controller = new AbortController()
+    setShowPlayer(false)
+    setLoadingStream(true)
+    setStreamState("")
     async function loadWatch() {
-      const detailLoaded = await GetAnimeDetail(params.anime_id)
+      const detailLoaded = await GetAnimeDetail(params.anime_id, controller.signal)
+      if (!cancelled && !detailLoaded) { setLoadingStream(false); setStreamState("error") }
       if (!cancelled && detailLoaded) {
-        await GetEpisodeStream()
+        await GetEpisodeStream(controller.signal)
         if (!cancelled) { setShowPlayer(true) }
       }
     }
     loadWatch()
 
-    return () => { cancelled = true }
+    return () => { cancelled = true; controller.abort() }
 
   }, [params?.anime_source, params?.anime_id, params?.episode_id, resolution, streamIdx])
 
-  async function GetAnimeDetail(id) {
+  async function GetAnimeDetail(id, signal) {
     if (anime.id === id) {
       setEpisode(anime.episodes?.find((ep) => `${ep.id}` === `${params.episode_id}`) || {})
       return true
@@ -103,9 +112,11 @@ function WatchAnime() {
     try {
       const response = await animapuApi.GetAnimeDetail({
         anime_source: params.anime_source,
-        anime_id: id
+        anime_id: id,
+        signal,
       })
       const body = await response.json()
+      if (signal?.aborted) return false
       if (response.status !== 200) {
         console.log("error", body)
         return false
@@ -137,12 +148,15 @@ function WatchAnime() {
       return true
 
     } catch (e) {
+      if (signal?.aborted) return false
+      setLoadingStream(false)
+      setStreamState("error")
       alert(`GetAnimeDetail ${e.message}`)
       return false
     }
   }
 
-  async function GetEpisodeStream() {
+  async function GetEpisodeStream(signal) {
     if (!params.episode_id || params.episode_id === "undefined") { return false }
     setLoadingStream(true)
     try {
@@ -152,8 +166,10 @@ function WatchAnime() {
         episode_id: params.episode_id,
         resolution,
         stream_idx: streamIdx,
+        signal,
       })
       const body = await response.json()
+      if (signal?.aborted) return false
       if (response.status !== 200) {
         setStreamState("error")
         setLoadingStream(false)
@@ -166,7 +182,9 @@ function WatchAnime() {
       return true
 
     } catch (e) {
+      if (signal?.aborted) return false
       setLoadingStream(false)
+      setStreamState("error")
       alert(`GetEpisodeStream ${e.message}`)
       return false
     }
@@ -174,10 +192,10 @@ function WatchAnime() {
 
   const onChangeBitrate = (event) => {
     try {
-      const internalPlayer = rPlayerRef.current?.getInternalPlayer('hls')
+      const internalPlayer = rPlayerRef.current?.api || rPlayerRef.current?.getInternalPlayer?.('hls')
       if (internalPlayer) {
         // currentLevel expect to receive an index of the levels array
-        internalPlayer.currentLevel = event.target.value
+        internalPlayer.currentLevel = Number(event.target.value)
       }
     } catch (error) {
       console.error(error)
@@ -187,14 +205,8 @@ function WatchAnime() {
   const [hlsLevels, setHlsLevels] = useState([])
   const onReactPlayerReady = () => {
     try {
-      var tmpHlsLevels = []
-      if (rPlayerRef.current?.getInternalPlayer('hls')?.levels) {
-        tmpHlsLevels = rPlayerRef.current?.getInternalPlayer('hls')?.levels
-      }
-
-      // console.log("UMAR2", rPlayerRef.current?.getInternalPlayer('hls').levels)
-
-      setHlsLevels(tmpHlsLevels)
+      const player = rPlayerRef.current?.api || rPlayerRef.current?.getInternalPlayer?.('hls')
+      setHlsLevels(player?.levels || [])
     } catch (error) {
       console.error(error)
     } finally {
@@ -228,16 +240,25 @@ function WatchAnime() {
     window.location.replace(`${window.location.pathname}?resolution=${resolution}&stream_idx=${streamIdx}`)
   }
 
+  function handleStreamError() {
+    setLoadingStream(false)
+    if (episodeStream.stream_type === 'hls' && episodeStream.iframe_url) {
+      setEpisodeStream((stream) => ({ ...stream, stream_type: 'iframe' }))
+    } else setStreamState('error')
+  }
+
+  const StreamPlayer = episodeStream.stream_type === 'hls' ? AnimeHlsPlayer : ReactPlayer
   const isCustomPlayable = ['hls', 'mp4', 'gdrive'].includes(episodeStream.stream_type)
   const formatTime = (seconds) => {
     if (!Number.isFinite(seconds)) return '0:00'
     const minutes = Math.floor(seconds / 60)
     return `${Math.floor(minutes / 60) ? `${Math.floor(minutes / 60)}:` : ''}${`${minutes % 60}`.padStart(Math.floor(minutes / 60) ? 2 : 1, '0')}:${`${Math.floor(seconds % 60)}`.padStart(2, '0')}`
   }
-  const getCurrentTime = () => nativeVideoRef.current?.currentTime ?? rPlayerRef.current?.getCurrentTime?.() ?? 0
+  const getCurrentTime = () => nativeVideoRef.current?.currentTime ?? rPlayerRef.current?.currentTime ?? rPlayerRef.current?.getCurrentTime?.() ?? 0
   const seekTo = (time) => {
     if (nativeVideoRef.current) nativeVideoRef.current.currentTime = time
-    else rPlayerRef.current?.seekTo?.(time)
+    else if (rPlayerRef.current?.seekTo) rPlayerRef.current.seekTo(time)
+    else if (rPlayerRef.current) rPlayerRef.current.currentTime = time
   }
   const seekBy = (seconds) => seekTo(Math.max(0, Math.min(duration || Infinity, getCurrentTime() + seconds)))
   const togglePlaying = () => {
@@ -295,12 +316,14 @@ function WatchAnime() {
             <div className='flex flex-col gap-2 p-4'>
               {episodeStream.stream_type === 'hls' && hlsLevels.length > 0 && <label className="flex items-center justify-between gap-3 rounded-md border p-3 text-sm">
                 Quality
-                <select value={undefined} onChange={onChangeBitrate} className="bg-transparent text-white">
-                  {hlsLevels.map((level, id) => <option key={id} value={id} className="bg-zinc-900">{level.name}</option>)}
+                <select defaultValue="-1" onChange={onChangeBitrate} className="bg-transparent text-white">
+                  <option value="-1" className="bg-zinc-900">Auto</option>
+                  {hlsLevels.map((level, id) => <option key={id} value={id} className="bg-zinc-900">{level.name || `${level.height}p`}</option>)}
                 </select>
               </label>}
               {episodeStream?.stream_options && episodeStream?.stream_options.length > 0 && episodeStream?.stream_options.map((stream_opt) => (
                 <Button
+                  key={`${stream_opt.resolution}-${stream_opt.index}`}
                   onClick={()=>{changeServer(stream_opt.index, stream_opt.name, stream_opt.resolution)}}
                   size="sm"
                   variant={`${(episodeStream.resolution === stream_opt.resolution && episodeStream.stream_idx === stream_opt.index) || stream_opt.used ? "default" : "outline"}`}
@@ -353,30 +376,45 @@ function WatchAnime() {
           {/* VIDEO PLAYER */}
           <div ref={videoPlayerDivRef} id="video-content" className="fixed inset-0 z-40 bg-black">
             <div className="relative h-full w-full bg-black shadow-2xl shadow-gray-900" onMouseMove={revealControls} onTouchStart={() => { lastTouchRef.current = Date.now(); revealControls() }} onClick={() => { if (Date.now() - lastTouchRef.current > 500) togglePlaying() }}>
-              <div className="h-full w-full overflow-hidden bg-black">
+              <div className={`h-full w-full overflow-hidden bg-black ${episodeStream.stream_type === 'iframe' ? 'pt-14 pb-24 sm:pb-20' : ''}`}>
                 {showPlayer ? <>
                   {(episodeStream.stream_type === "hls" || episodeStream.stream_type === "mp4") && episodeStream.raw_stream_url ? <div className="h-full w-full">
-                    <ReactPlayer
+                    <StreamPlayer
+                      key={episodeStream.raw_stream_url}
                       ref={rPlayerRef}
                       src={episodeStream.raw_stream_url}
                       playing={playing}
+                      crossOrigin={episodeStream.stream_type === 'hls' ? 'anonymous' : undefined}
                       controls={false}
                       playsInline
                       width={"100%"}
                       height={"100%"}
-                      onTimeUpdate={() => setPlayedSeconds(getCurrentTime())}
-                      onDurationChange={setDuration}
-                      onPlay={() => setPlaying(true)}
+                      onTimeUpdate={() => { setPlayedSeconds(getCurrentTime()); setLoadingStream(false) }}
+                      onDurationChange={(event) => setDuration(event.currentTarget.duration || 0)}
+                      onPlay={() => { setPlaying(true); setLoadingStream(false) }}
                       onPause={() => setPlaying(false)}
                       onEnded={() => nextLink !== '#' && router.push(nextLink)}
+                      onCanPlay={() => setLoadingStream(false)}
+                      onPlaying={() => setLoadingStream(false)}
+                      onError={handleStreamError}
+                      onLoadedMetadata={() => { if (episodeStream.stream_type === 'hls') onReactPlayerReady() }}
                       onReady={() => {
                         if (episodeStream.stream_type === "hls") {
+                          const api = rPlayerRef.current?.api
+                          if (api) {
+                            hlsErrorCleanupRef.current?.()
+                            const onHlsError = (_, data) => { if (data.fatal) handleStreamError() }
+                            api.on('hlsError', onHlsError)
+                            hlsErrorCleanupRef.current = () => api.off('hlsError', onHlsError)
+                          }
                           onReactPlayerReady()
                         } else {
                           setLoadingStream(false)
                         }
                       }}
-                    />
+                    >
+                      {(episodeStream.subtitles || []).map((track) => <track key={track.url} kind="subtitles" src={track.url} srcLang={track.language || undefined} label={track.label} default={track.default} />)}
+                    </StreamPlayer>
                   </div> : null}
                   {episodeStream.stream_type === "gdrive" ? <div className="h-full w-full">
                     <video
@@ -388,21 +426,31 @@ function WatchAnime() {
                       preload='metadata'
                       onTimeUpdate={(event) => setPlayedSeconds(event.currentTarget.currentTime)}
                       onLoadedMetadata={(event) => setDuration(event.currentTarget.duration)}
-                      onPlay={() => setPlaying(true)}
+                      onPlay={() => { setPlaying(true); setLoadingStream(false) }}
                       onPause={() => setPlaying(false)}
                       onEnded={() => nextLink !== '#' && router.push(nextLink)}
                       onCanPlay={() => setLoadingStream(false)}
                       src={`/api/video/${encodeURIComponent(episodeStream.gdrive_conf?.gid || "")}?${new URLSearchParams({access_token: episodeStream.gdrive_conf?.access_token || ""})}`}
                     />
                   </div> : null}
-                  {episodeStream.stream_type === "iframe" && <div className="flex h-full w-full items-center justify-center p-6 text-center text-sm text-white/70">Iframe streams are temporarily unavailable.</div>}
+                  {episodeStream.stream_type === "iframe" && episodeStream.iframe_url && <iframe
+                    key={episodeStream.iframe_url}
+                    title={`${anime.title || 'Anime'} - Episode ${episode.number || ''}`}
+                    src={episodeStream.iframe_url}
+                    className="h-full w-full border-0"
+                    allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+                    allowFullScreen
+                    sandbox={episodeStream.iframe_disable_sandbox === true ? undefined : "allow-scripts allow-same-origin allow-forms allow-presentation"}
+                    onLoad={() => setLoadingStream(false)}
+                    onError={() => { setLoadingStream(false); setStreamState('error') }}
+                  />}
                 </> : null}
               </div>
               {isCustomPlayable && <>
                 <button type="button" className="absolute inset-y-[22%] left-0 z-10 w-[32%] rounded-r-full opacity-0" aria-label="Double click to rewind 10 seconds" onClick={(event) => { event.stopPropagation(); revealControls() }} onDoubleClick={(event) => { event.stopPropagation(); seekBy(-10); revealControls() }} />
                 <button type="button" className="absolute inset-y-[22%] right-0 z-10 w-[32%] rounded-l-full opacity-0" aria-label="Double click to forward 10 seconds" onClick={(event) => { event.stopPropagation(); revealControls() }} onDoubleClick={(event) => { event.stopPropagation(); seekBy(10); revealControls() }} />
               </>}
-              <div inert={!controlsVisible} className={`pointer-events-none absolute inset-0 z-20 flex flex-col justify-between bg-gradient-to-b from-black/50 via-transparent to-black/65 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-white transition-opacity duration-300 sm:p-4 sm:pb-[max(1rem,env(safe-area-inset-bottom))] ${controlsVisible ? 'opacity-100' : 'opacity-0'}`}>
+              <div inert={isCustomPlayable && !controlsVisible} className={`pointer-events-none absolute inset-0 z-20 flex flex-col justify-between ${isCustomPlayable ? 'bg-gradient-to-b from-black/50 via-transparent to-black/65' : ''} p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-white transition-opacity duration-300 sm:p-4 sm:pb-[max(1rem,env(safe-area-inset-bottom))] ${controlsVisible || !isCustomPlayable ? 'opacity-100' : 'opacity-0'}`}>
                 <div className="pointer-events-auto flex items-center justify-between gap-3">
                   <button className="rounded-full p-2 hover:bg-white/15" aria-label="Back to Anime home" onClick={(event) => { event.stopPropagation(); router.push('/home?tab=anime') }}><ArrowLeft /></button>
                   <div className="min-w-0 text-right"><p className="truncate font-medium">{anime.title}</p><p className="text-sm text-white/70">Episode {episode.number}</p></div>
@@ -427,7 +475,7 @@ function WatchAnime() {
                   </div>
                 </div>
               </div>
-              {!streamState && (!showPlayer || loadingStream) && <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/80 text-sm text-white"><LoaderCircle className="h-8 w-8 animate-spin text-primary" /><span>Loading stream…</span></div>}
+              {!streamState && (!showPlayer || loadingStream) && <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/80 text-sm text-white"><LoaderCircle className="h-8 w-8 animate-spin text-primary" /><span>Loading stream…</span></div>}
             </div>
           </div>
 

@@ -6,6 +6,8 @@ import { ArrowRight, HistoryIcon, Timer } from "lucide-react"
 import HomeHeader from "@/components/HomeHeader"
 import HomeMediaMenu from "@/components/HomeMediaMenu"
 import UnifiedHistory from "@/components/UnifiedHistory"
+import animapuApi from "@/apis/AnimapuApi"
+import ChangeAnimeSourceModalOnly from "@/components/ChangeAnimeSourceModalOnly"
 
 const Latest = dynamic(() => import("./latest"))
 const AnimeLatest = dynamic(() => import("./anime/latest"))
@@ -14,6 +16,7 @@ export default function Home() {
   const router = useRouter()
   const activeMedia = router.query.tab === "anime" ? "anime" : "manga"
   const [activeAnimeSource, setActiveAnimeSource] = useState("")
+  const [showAnimeSources, setShowAnimeSources] = useState(false)
   const [isLegacyHost, setIsLegacyHost] = useState(false)
   const [secondsRemaining, setSecondsRemaining] = useState(10)
 
@@ -37,9 +40,7 @@ export default function Home() {
       return
     }
 
-    // TODO: Remove this temporary Anime source override.
-    localStorage.setItem("ANIMAPU_LITE:ACTIVE_ANIME_SOURCE", "kuramanime")
-    setActiveAnimeSource("kuramanime")
+    setActiveAnimeSource(animapuApi.GetActiveAnimeSource())
 
     if (router.isReady && !router.query.tab) {
       router.replace({ pathname: router.pathname, query: { ...router.query, tab: "manga" } }, undefined, { shallow: true, scroll: false })
@@ -73,6 +74,11 @@ export default function Home() {
     <div className="relative mx-4 my-4 pb-24 md:mx-0">
       <div className="pointer-events-none absolute -top-16 left-1/2 hidden h-64 w-screen -translate-x-1/2 rounded-b-[50%] bg-gradient-to-b from-purple-500/30 via-fuchsia-500/20 to-pink-500/0 blur-3xl sm:block" />
       <div className="relative">
+        {activeMedia === "anime" && <div className="mb-4 flex items-center justify-between gap-3">
+          <span className="text-sm capitalize">{activeAnimeSource}</span>
+          <button className="rounded-lg border px-3 py-2 text-sm hover:bg-accent" onClick={() => setShowAnimeSources(true)}>Change anime source</button>
+          <ChangeAnimeSourceModalOnly show={showAnimeSources} onClose={() => setShowAnimeSources(false)} />
+        </div>}
         <div className="mb-8"><HomeHeader activeMedia={activeMedia} animeSource={activeAnimeSource} /></div>
         <section className="mb-8">
           <div className="mb-4 flex items-center justify-between font-medium"><div className="flex items-center gap-2"><HistoryIcon size={20} /> Continue</div><Link className="text-sm text-primary hover:underline" href="/history">See all</Link></div>

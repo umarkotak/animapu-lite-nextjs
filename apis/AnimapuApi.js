@@ -272,6 +272,7 @@ class AnimapuApi {
     var uri = `${this.AnimapuApiHost}/animes/${params.anime_source}/detail/${params.anime_id}`
     const response = await fetch(uri, {
       method: 'GET',
+      signal: params.signal,
       headers: this.GenHeaders(),
     })
     return response
@@ -281,6 +282,7 @@ class AnimapuApi {
     var uri = `${this.AnimapuApiHost}/animes/${params.anime_source}/watch/${params.anime_id}/${params.episode_id}?resolution=${params.resolution}&stream_idx=${params.stream_idx}`
     const response = await fetch(uri, {
       method: 'GET',
+      signal: params.signal,
       headers: this.GenHeaders(),
     })
     return response
@@ -328,7 +330,12 @@ class AnimapuApi {
   GetActiveAnimeSource() {
     if (typeof window !== "undefined") {
       if (localStorage.getItem("ANIMAPU_LITE:ACTIVE_ANIME_SOURCE")) {
-        return localStorage.getItem("ANIMAPU_LITE:ACTIVE_ANIME_SOURCE")
+        const source = localStorage.getItem("ANIMAPU_LITE:ACTIVE_ANIME_SOURCE")
+        if (source === "hianime") {
+          localStorage.setItem("ANIMAPU_LITE:ACTIVE_ANIME_SOURCE", "zanix")
+          return "zanix"
+        }
+        return source
       }
     }
     return "otakudesu"

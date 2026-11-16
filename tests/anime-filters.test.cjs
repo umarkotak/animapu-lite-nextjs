@@ -260,3 +260,137 @@ test('Marking an anime NSFW closes its drawer and updates the card', () => {
   const cover = findElements(render(), (node) => node.type === 'img')[0]
   assert.match(cover.props.className, /blur-md/)
 })
+
+test('Home restores Zanix selection and exposes the source drawer', () => {
+  const effects = []
+  const updates = []
+  const SourceDrawer = () => null
+  const Home = loadModule('pages/home.js', {
+    react: { useState: (value) => [value, (next) => updates.push(next)], useEffect: (effect) => effects.push(effect) },
+    'next/dynamic': () => () => null,
+    'next/router': { useRouter: () => ({ isReady: true, query: { tab: 'anime' } }) },
+    'next/link': () => null,
+    'lucide-react': {},
+    '@/components/HomeHeader': () => null,
+    '@/components/HomeMediaMenu': () => null,
+    '@/components/UnifiedHistory': () => null,
+    '@/components/ChangeAnimeSourceModalOnly': SourceDrawer,
+    '@/apis/AnimapuApi': { GetActiveAnimeSource: () => 'zanix' },
+  }, { localStorage: { getItem: () => null } })
+  const tree = Home()
+  effects[1]()
+  assert.ok(updates.includes('zanix'))
+  assert.equal(findElements(tree, (node) => node.type === SourceDrawer).length, 1)
+  assert.equal(findElements(tree, (node) => node.type === 'button' && node.props.children === 'Change anime source').length, 1)
+})
+
+test('Zanix supports iframe defaults, native HLS subtitles, and playback fallback', async () => {
+  const HlsPlayer = () => null
+  const updates = []
+  const refs = []
+  const watch = { stream_type: 'iframe', iframe_url: 'https://flixera.test/embed/ani/42/1/sub', stream_options: [{ resolution: 'sub', index: '0', name: 's-1', used: true }] }
+  const WatchPromise = loadModule('pages/anime/[anime_source]/detail/[anime_id]/watch/[episode_id].js', {
+    react: {
+      useRef: () => { const ref = { current: null }; refs.push(ref); return ref },
+      useEffect: () => {},
+      useState: (value) => [value?.raw_stream_url === '' ? watch : value === false ? true : value, (next) => updates.push(next)],
+    },
+    'next/dynamic': (loader) => loader(),
+    'next/navigation': { useParams: () => ({ anime_source: 'zanix', anime_id: 'test-anime-12', episode_id: '101' }), useSearchParams: () => new URLSearchParams() },
+    'next/router': { useRouter: () => ({}) },
+    'next/link': () => null,
+    'react-image': {},
+    'react-player': () => null,
+    '@/components/AnimeHlsPlayer': HlsPlayer,
+    '@/apis/AnimapuApi': {},
+    '@/components/ui/button': {},
+    '@/components/ui/drawer': {},
+    '@/components/ui/slider': {},
+    'lucide-react': {},
+    'react-toastify': {},
+  })
+  const Watch = await WatchPromise
+  const tree = Watch()
+  const iframe = findElements(tree, (node) => node.type === 'iframe')[0]
+  assert.equal(iframe.props.src, watch.iframe_url)
+  assert.equal(iframe.props.allowFullScreen, true)
+  assert.ok(iframe.props.sandbox.includes('allow-scripts'))
+  assert.equal(findElements(tree, (node) => node.props?.['aria-label'] === 'Servers').length, 1)
+  assert.equal(findElements(tree, (node) => node.props?.['aria-label'] === 'Pause').length, 0)
+  // Only an explicit backend opt-out removes the attribute; old responses stay sandboxed.
+  for (const modifier of [true, false, undefined, 'true']) {
+    watch.iframe_disable_sandbox = modifier
+    const frame = findElements(Watch(), (node) => node.type === 'iframe')[0]
+    assert.equal(frame.props.sandbox, modifier === true ? undefined : 'allow-scripts allow-same-origin allow-forms allow-presentation')
+  }
+  watch.stream_type = 'hls'
+  watch.raw_stream_url = 'https://provider.test/p?token=signed'
+  watch.subtitles = [{ url: 'https://provider.test/sub.vtt', label: 'English', language: 'en', default: true }]
+  const refOffset = refs.length
+  const nativeTree = Watch()
+  const native = findElements(nativeTree, (node) => node.type === HlsPlayer)[0]
+  assert.equal(native.props.src, watch.raw_stream_url)
+  assert.equal(native.props.crossOrigin, 'anonymous')
+  const track = findElements(native, (node) => node.type === 'track')[0]
+  assert.equal(track.props.src, watch.subtitles[0].url)
+  assert.equal(track.props.default, true)
+  let fatalHandler
+  refs[refOffset].current = { currentTime: 100, api: { levels: [], on: (_, callback) => { fatalHandler = callback }, off: () => {} } }
+  native.props.onTimeUpdate()
+  assert.deepEqual(updates.slice(-2), [100, false])
+  for (const event of ['onCanPlay', 'onPlaying', 'onPlay']) {
+    native.props[event]()
+    assert.equal(updates.at(-1), false, `${event} clears loading`)
+  }
+  findElements(nativeTree, (node) => node.props?.['aria-label'] === 'Forward 10 seconds')[0].props.onClick({ stopPropagation: () => {} })
+  assert.equal(refs[refOffset].current.currentTime, 110)
+  native.props.onReady()
+  fatalHandler(null, { fatal: true })
+  assert.equal(updates.at(-1)(watch).stream_type, 'iframe')
+  native.props.onError()
+  assert.equal(updates.at(-1)(watch).stream_type, 'iframe')
+  native.props.onDurationChange({ currentTarget: { duration: 1477 } })
+  assert.equal(updates.at(-1), 1477)
+})
+
+test('Source drawer saves Zanix returned by the backend registry', () => {
+  const writes = []
+  let reloads = 0
+  const Drawer = loadModule('components/SourceSelectorDrawer.js', {
+    react: { useState: () => [[{ id: 'zanix', title: 'Zanix', language: 'en', status: 'beta', active: true }], () => {}], useEffect: () => {} },
+    '@/apis/AnimapuApi': {},
+    '@/components/ui/drawer': {},
+  }, {
+    localStorage: { setItem: (...args) => writes.push(args) },
+    window: { location: { reload: () => reloads++ } },
+  })
+  const tree = Drawer({ mediaType: 'anime', show: true })
+  findElements(tree, (node) => node.type === 'button')[0].props.onClick()
+  assert.deepEqual(writes, [['ANIMAPU_LITE:ACTIVE_ANIME_SOURCE', 'zanix']])
+  assert.equal(reloads, 1)
+})
+
+
+test('Legacy anime source selection migrates to Zanix', () => {
+  const writes = []
+  const api = loadModule('apis/AnimapuApi.js', { uuid: { v4: () => 'test' } }, {
+    window: {}, localStorage: { getItem: () => 'hianime', setItem: (...args) => writes.push(args) },
+  })
+  assert.equal(api.GetActiveAnimeSource(), 'zanix')
+  assert.deepEqual(writes, [['ANIMAPU_LITE:ACTIVE_ANIME_SOURCE', 'zanix']])
+})
+
+
+test('Anime detail and watch requests forward cancellation', async () => {
+  const calls = []
+  const api = loadModule('apis/AnimapuApi.js', { uuid: { v4: () => 'test' } }, {
+    fetch: async (url, options) => { calls.push({ url, options }); return { ok: true } },
+  })
+  api.GenHeaders = () => ({})
+  const signal = new AbortController().signal
+  await api.GetAnimeDetail({ anime_source: 'zanix', anime_id: 'one-piece-12', signal })
+  await api.GetAnimeWatch({ anime_source: 'zanix', anime_id: 'one-piece-12', episode_id: '101', resolution: '', stream_idx: '', signal })
+  assert.equal(new URL(calls[0].url).pathname, '/animes/zanix/detail/one-piece-12')
+  assert.equal(new URL(calls[1].url).pathname, '/animes/zanix/watch/one-piece-12/101')
+  assert.ok(calls.every((call) => call.options.signal === signal))
+})
