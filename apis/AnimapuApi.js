@@ -3,7 +3,7 @@ import { v4 as uuidv4 } from 'uuid'
 class AnimapuApi {
   constructor() {
     this.GoHomeServerHost = "https://home-server-api.cabocil.com"
-    this.AnimapuApiHost = process.env.NEXT_PUBLIC_ANIMAPU_API_HOST || "https://animapu-api.tempdev-1.site"
+    this.AnimapuApiHost = process.env.NEXT_PUBLIC_ANIMAPU_API_HOST || "https://api.animapu.my.id"
   }
 
   async GetLatestManga(params) {
